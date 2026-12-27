@@ -1561,6 +1561,121 @@ A利用者がイベント進行、異常対応、予定変更、強制切替を�
 - 接頭辞・表示桁数は表示上の表現とし、本番識別子契約を確定しない。具体的なデータ項目と参照関係は後続設計で整理する。
 - 承認済みUX-R001〜027及びGSYNC検証候補を変更しない。正式テストケース作成・実装は未着手。
 
+## 9.76. UX-02-02 模擬データ構造設計書（統合レビュー案・承認待ち）
+
+### 9.76.1. 適用範囲と設計原則
+
+- 9.69の承認済み要件及び9.70〜9.75の決定事項を統合する。対象は独立した操作感検証環境のみであり、本番API、GimmickEvent等の実通信形式、分散制御、ストレージ、性能・実機安全保証を定義しない。
+- 以下の型名・項目名はTypeScriptコアで扱う論理データの設計案であり、コード・永続化スキーマではない。定義データ、実行時データ、入力履歴を分離し、表示データは必要時に導出する。
+- 1検証は1イベントを対象とする。複数ギミック、複数実行、複数Bとその配下クライアントを扱う。データは共通コアが所有し、UI・手動検証・シナリオ・再生から直接書き換えない。
+- 型の表記：IDは種別を区別する識別子、Refは該当定義又は実行時レコードへの参照、Listは順序を持つ集合、Setは重複なしの集合、Mapはキーで一意に参照する集合、Enumは列挙型、Boolは真偽値、Time/Durationは模擬時刻/時間差、UIntは非負整数、?は未設定を許す。TypeScriptでの具体表現は後続設計とする。
+- 模擬環境では定義IDを初期条件に含む安定した文字列、実行時IDを種別ごとの正の安全整数連番、時刻・時間差を非負整数のミリ秒で扱う案とする。実時刻・乱数による識別子発行は行わない。時間進行精度、同時刻の処理順序、同期点IDの比較方法、境界値はUX-02の模擬動作設計で確認する。本番のID・時計契約やデフォルト値には適用しない。
+
+### 9.76.2. 定義データ
+
+| 論理データ | 主な項目（型） | 責務 |
+| --- | --- | --- |
+| EventDefinition | eventId: EventId、gimmicks: Set<GimmickId>、targets: Set<TargetRef>、initialSchedule: List<ScheduleEntryId>、links: Set<LinkId> | イベントの初期構成 |
+| TargetDefinition | targetRef: TargetRef、label: String、initialPresence: Bool | B・クライアントの構成、親子関係。TargetRefはB(bId)又はClient(bId, clientId)で区別する |
+| GimmickDefinition | gimmickId: GimmickId、label: String、kind: Enum(単発/継続)、initialGeneration: GenerationId、generationRefs: Set<GenerationId>、groups: Set<GroupId>、executionPolicy: Enum(部分許容/全対象同時)、dependencies/conflicts: Set<GimmickId>、joinCondition: ConditionRef? | ギミック共通定義。実行別・対象別の状態は保持しない |
+| GenerationDefinition | key: (GimmickId, GenerationId)、packageIdentity: String、syncPoints: Set<SyncPointId> | 世代、模擬パッケージ同一性、宣言済み同期点。実アセット、署名検証は行わない |
+| SyncGroupDefinition | key: (GimmickId, GroupId)、members: Map<TargetRef, Enum(必須/任意)>、executionPolicy: Enum、conditions: Set<ConditionRef> | グループ単位の対象分類、一体性、条件。複数グループ所属を許容 |
+| SyncPointDefinition | key: (GimmickId, GenerationId, SyncPointId)、occurrence: Enum(単発/反復) と発生条件、priority: Integer?、applicableGroups: Set<GroupId>、conditions: Set<ConditionRef>、purpose: Set<Enum(有効化/途中参加)> | 宣言済み候補。初期条件で設定された模擬時刻・反復条件又は宣言済み発生イベントに対応し、通過済みの点へ遡及しない |
+| ScheduleEntryDefinition | entryId: ScheduleEntryId、gimmickId: GimmickId、initialTargetRefs: Set<TargetRef>、初期の予定情報 | 初期予定の1登録。ギミック定義が同じでも別登録を表現する |
+| LinkDefinition | linkId: LinkId、members: Map<ScheduleEntryId, Enum(必須/任意)>、conditions: Set<ConditionRef>、joinCondition: ConditionRef? | 事前定義された連携。ギミック内の対象分類とは独立し、同じギミックの別実行を区別できる |
+| ConditionDefinition | conditionId: ConditionId、kind: Enum、適用対象と判定に必要な初期条件 | 権限・世代・依存関係・安全・状態提供等を模擬する条件。実機計算や任意プログラムの実行は前提としない |
+| SimulationConfig | initialConditions、時間・遅延・要求期限・有限再開上限・優先制御等の模擬パラメータ、scenarioRefs | 検証用設定。他の定義とともに初期条件として固定し、検証中の変化は入力として扱う。具体値・負荷配分アルゴリズムは本番仕様としない |
+| ScenarioDefinition | scenarioId: ScenarioId、events: List<模擬時刻・順序・InputPayload> | 手動と共通の模擬イベントを予定する。参照は初期登録又は入力によって一意に解決できる対象に限定する |
+
+TargetRefの親Bは必ず存在する。B自身と配下クライアントは別対象として管理し、Bの成功を子の成功と推定しない。ギミック定義・世代・グループ・同期点・連携の参照先の存在と所属整合性を確認する。途中参加対象は初期構成内の未参加対象として設定可能とする。初期定義は検証実行中に直接編集せず、構成変更が必要な場合は初期条件を変更して再初期化するか、定義済み模擬入力で実行時状態を更新する。
+
+### 9.76.3. 実行時データ
+
+| 論理データ | 主な項目（型） | 責務 |
+| --- | --- | --- |
+| EventRuntime | now: Time、schedule: List<ExecutionRef>、next: ExecutionRef?、executionMap: Map<ExecutionRef,GimmickExecution>、linkRuns、sourceEpoch: UInt、eventEnded: Bool、idCounters: Map<ID種別,UInt> | 模擬時間、現在の予定順、単一の次指定、実行集合、ID発行管理。現在・後続・終了一覧や表示状態を別の正本として保持しない |
+| GimmickExecution | key: (GimmickId, ExecutionId)、initialEntryId: ScheduleEntryId?、registeredAt: Time、desiredGeneration: GenerationId、対象構成参照、成立済み開始指示・連携の参照、演出終了事実・条件参照 | 予定登録ごとの実行単位。実行予定への所属はEventRuntime.scheduleから導出する。希望世代と各対象の実際の世代を区別 |
+| TargetConnection | key: TargetRef、presence: Bool、status: Enum(接続中/切断/応答なし)、lastObservedAt: Time?、reason: Reason? | 通信・参加状態。対象の反映状態や要求結果とは独立 |
+| TargetExecution | key: (ExecutionRef, TargetRef, GenerationId)、preparation/artifactRefs、actualApplyState: Enum(無効/準備完了/同期点待ち/有効化済み)、actualRunState: Enum(未開始/実行中/終了)、observedApply: Observation、observedRun: Observation、selectedSyncPointRef?、関連要求・コマンド参照 | 世代別・対象別の準備/反映/実行事実、Aから確認可能な報告の区別。旧世代の正常稼働と新世代の準備を同時に表現可能 |
+| Observation | value: Enum?、observedAt: Time?、sourceEpoch/GenerationId/対応ID、quality: Enum(確認済み/未確認)、reason: Reason? | 未報告・確認不能を表現する。古い報告を新しい成功として採用しない。模擬実状態をA向け画面に漏らさない |
+| SyncRequest | key: (RequestKind, RequestId)、kind: Enum(通常更新/再同期/参加時同期)、origin: Enum(既存指示/予定に基づく事前準備/参加等の確定済み起点)、sourceEpoch: UInt、acceptedAt: Time、expiresAt: Time、targetSnapshot: Set<(ExecutionRef,TargetRef,GenerationId)>、resumeLimit: UInt、targetResults: Map<対象キー,RequestTargetResult> | 種別ごとのID。受付時対象・世代及び期限を固定する。事前準備の起点を記録するが、本番の新規要求種別は定義しない |
+| RequestTargetResult | key: (RequestRef, ExecutionRef,TargetRef,GenerationId)、status: Enum(待機/実行中/一時停止/同期点待ち/完了/失敗/再開上限到達/未確認終端/その他非成功終端)、resumeCount: UInt、monitorDeadline: Time?、workRefs: Set<WorkId>、activationAck: Observation?、endedAt: Time?、reason: Reason? | 対象別の要求経過、監視期限、終端事実。要求全体の最大時間と通信監視期限を区別。終端は不変 |
+| SyncWork | workId: WorkId、targetRef: TargetRef、packageIdentity: String、generation/contextRefs、progress: 模擬進捗値、phase: Enum、artifactRefs、結果・理由・更新時刻 | 複数要求で共有可能な取得・検証の実処理。参照する要求はRequestTargetResultから導出し、各要求の上限・結果は共有しない |
+| PreparedArtifact | artifactId: ArtifactId、targetRef: TargetRef、packageIdentity: String、verified: Bool、適用可能な世代・権限・依存等の整合性情報 | 取得・検証済みデータの模擬表現。実行単位間で再利用できる場合でも要求成功はコピーしない |
+| Command | commandId: CommandId、operation: Enum(スタート/停止)、originRef、sourceEpoch: UInt、executionTime: Time、allowedDelay: Duration（スタート時）、targetSnapshot: Set<(ExecutionRef,TargetRef,GenerationId)>、targetResults: Map<対象キー,CommandTargetResult> | 実行指示及び対象固定。新規指示は新規ID、同一指示の再送は同一IDと実行可能期間を維持する |
+| CommandTargetResult | key: (CommandId,ExecutionRef,TargetRef,GenerationId)、acceptance: Observation、executionResult: Observation、actualOutcome: Enum?、appliedAt: Time?、reason: Reason? | 受付と実際の実行/停止結果ACKを分離する。応答なしを成功と扱わず、処理済み指示の再実行を防止するための対応事実を保持 |
+| LinkRun | linkRunId: LinkRunId、linkId: LinkId、members: Map<ExecutionRef,Enum(必須/任意)>、initialCommandRef: CommandRef?、成立済み指示の対象集合と結果参照、終了事実 | 同一連携定義の別実行を区別し、予定登録との対応を確定する。実行参照は別登録への暗黙の付け替えを行わない。任意ギミックの後続合流判断は元指示と所属、演出継続、各条件から行う |
+| RuntimeCondition | conditionId: ConditionId、applicableRef、value/availability、updatedAt: Time、reason: Reason? | 検証で発生する条件変化と状態提供可否。対象や実行との対応を保持し、UIから直接有効化・実行成否を設定しない |
+| PendingEvent | dueAt: Time、orderKey: 安定した順序キー、payload: InputPayload 又は内部処理、対応する実行/世代/要求/コマンド参照 | 遅延、時刻到来、期限、応答等の処理待ち情報。時間・同時刻順序の詳細は後続設計 |
+
+- ExecutionRefは(GimmickId, ExecutionId)。RequestRefは(RequestKind, RequestId)。TargetRefだけでギミック状態を特定しない。対象別キーに世代を含めることで異なる世代の報告を混同しない。実行時ID間の同じ数値は種別が異なれば別IDである。
+- Reasonは理由コード及び必要な対応ID・時刻等の付帯情報とする。表示文言ではなく原因を保持する。異常表示は通信、条件、要求・コマンドの結果から導出する。
+- 対象別の現行適用世代はTargetExecutionの実際の有効化状態から一意に導出し、正常な旧世代を維持したまま新世代を準備できる。切替時は当該対象の実際の有効化状態を整合的に更新する。現在の希望世代で上書きしない。Aの表示は確認情報を基準とし、確認できない模擬実状態は検証パネルからのみ確認できる。
+- 要求全体結果、グループ・連携の成立判定、優先順位は対象結果と現在条件から導出する。要求終端に至った時点の対象結果は凍結し、以後の通信復旧・成功報告・新規要求で上書きしない。要求対象ゼロや空グループの本番契約は未決定であるため、模擬シナリオの有効な入力範囲と個別に扱う。
+- SyncWorkの共有可否は対象・内容・世代等の既存整合性条件を適用する（9.5、9.21、9.40）。Work結果だけをもって別要求の有効化ACK確認や終端成功としない。同一対象・同一ギミックの競合有効化は9.39〜9.40に従い、実行別データ保持を理由に競合規則を緩和しない。
+- Commandの途中参加処理は元指示の再実行でも許容遅延延長でもない。成立済み指示を根拠に、適合同期点・継続演出・現行条件を評価する。具体的な内部処理識別子は模擬動作設計で決定する（9.45〜9.46、9.52〜9.53、9.61）。
+- 表の実行時参照は論理関係を示す。逆参照用のMap等を重複正本として保持すること、新規本番プロトコルを導入することを要求しない。
+
+### 9.76.4. データの生成・更新・終了
+
+| 契機 | 生成・更新する主なデータ | 維持する規則 |
+| --- | --- | --- |
+| 検証開始 | 初期定義検証、EventRuntime、初期TargetConnection、ID発行状態 | 初期予定を定義順に登録し、再現可能なIDを発行 |
+| 予定登録 | GimmickExecution、scheduleへの参照、必要な対象状態、連携の実行対応 | 実行ID発行と同期開始は別。再登録は新規実行 |
+| 次指定・順序変更 | schedule、nextの該当情報 | 旧対象が予定に残れば要求・Workを維持し、優先順位を再評価。ID・期限・終端を変更しない |
+| 予定除外 | scheduleから該当参照を除去、nextが同一参照なら解除、予定由来の事前同期処理を既存規則で終了 | 実行単位は残す。他目的の有効要求・共有Work・正常な有効化/実行を維持。次の自動補完規則は定義しない |
+| 初回事前同期・明示的再同期・参加 | 起点に対応する要求及び固定対象集合、必要なWorkの参照 | 終端済み要求を自動再発行しない。後から来た対象は既存要求に追加しない |
+| 同期・有効化 | 当該要求別結果、対象/世代の状態、Work、確認情報 | 宣言済み同期点と期限・条件を評価。有効化完了まで元要求に含め、スタートとは区別 |
+| 強制切替 | 停止コマンド及び関連する対象別結果、既存の次指定・有効化判定 | 次の同期は継続。競合時は停止確認が必要なため未確認を終了と扱わない |
+| スタート・途中参加 | 明示的指示のCommand、対象別結果、連携実行の成立事実、演出実行状態 | 初回明示指示必須。条件成立時のみ途中参加を許容。過去の単発演出を再実行しない |
+| 終端・遅延報告 | 対応ID及び世代による照合、必要な現行状態・確認情報の更新 | 終端済み要求の結果は更新不可。別実行・別世代へ流用しない。処理済みコマンドを再実行しない |
+| リセット | 古い保留入力/処理を無効化又は除去し、初期条件から実行時データ・連番を再生成 | 前回検証の遅延コールバックを新しい同番号の実行に適用しない。保存履歴との区別は後続設計 |
+
+実行予定の編集は初期条件設定又は既存の確定済み操作・検証用入力として扱い、Aのイベント進行中の主要4操作に第5の制御操作を追加しない。一覧選択だけでは実行時データを変更しない。リセットによるID再現と実行中のID不再利用は、検証実行の境界を区別して両立させる。
+
+### 9.76.5. 入力履歴と導出データ
+
+- InputPayloadは、Aの主要4操作、検証用の通信・参加・遅延・失敗・無応答・条件変化等の模擬イベント、時刻進行に必要な入力を区別するタグ付きデータとする。対象は対応IDで指定し、実行結果そのものの正本をUIが直接変更する方式にしない。
+- InputRecordは、入力順序番号、模擬時刻、入力元（A操作/手動検証/シナリオ等）、InputPayloadを保持する。検証環境バージョン、初期条件とシナリオ定義を同時に保存対象とする。手動・シナリオ・再生は同じコア処理を経由する。
+- 模擬入力として注入したイベントと、入力から決定的に生成する内部処理・状態変化を区別する。再生では記録済み外部入力の再投入とシナリオの二重発火を防ぐ。具体的な記録境界・順序、時間制御、保存形式、バージョン不一致処理は後続設計で確定する。
+- 実行時の状態変化履歴は検証中に参照可能とする。すべての内部状態を永続保存することは要求せず、再生時に再計算する。
+- 表示データはイベント、ギミック/連携、B/クライアントの3階層とし、実行参照・対象別の確認情報・要求状態・条件からS01〜S08、現在/次/後続/終了の位置付け、同期進捗・対象件数、必須条件、異常/未確認、主要4操作の可否及び理由を独立導出する。
+- 予定除外後も進行中、有効化済み又は未確認の実行を追跡できること。終了確認は対象ゼロの空集合判定や未開始状態だけから導出しない。終了後の残存同期情報も分離する。表示の完全な混在状態判定、件数集計単位、表示場所は後続の表示設計で確定する。
+- A向けの一覧選択と検証パネル開閉はUI固有状態として保持し、模擬コアの進行状態を変更しない。表示用ステートマシン、永続化した表示キャッシュは設けない（9.71）。操作可否は表示時・受付時・実行時に既存条件で再評価する。
+
+### 9.76.6. 統合レビュー
+
+| 確認観点 | 設計上の評価 | 根拠 |
+| --- | --- | --- |
+| 単一正本・表示分離 | 適合。表示情報と実行データを分離し、UI操作だけの状態はコア外に置く | 9.70〜9.71 |
+| 実行識別・予定変更 | 適合。別実行への状態混在、削除済みIDの再使用、次指定変更による要求リセットを排除 | 9.58、9.72〜9.75 |
+| 3軸・対象別・世代別結果 | 適合。通信、反映、要求結果と実行結果を独立させ、Bの成功でクライアント成功を推定しない | 9.17〜9.18、9.23〜9.26、9.51 |
+| Work共有と要求の終端 | 適合。共有Workと要求の期限・結果・ACKを分離する | 9.21、9.29、9.40 |
+| 同期点・部分実行・連携 | 適合。宣言済み同期点、グループ別・ギミック連携別の必須/任意、実行ごとの連携対応を表現できる | 9.33〜9.46、9.59〜9.61 |
+| 停止未確認・遅延指示 | 適合。結果確認と実状態を別に扱い、競合停止の確認・元指示の実行期限を表現できる | 9.42、9.51〜9.53 |
+| 再現性・リセット | 適合（設計方針）。発行順・入力時刻/順序及びリセット境界を保持できる。具体的な順序契約は後続設計で確認 | 9.66、9.68、9.75 |
+
+要件対応（論理データで表現可能かの確認。画面・処理・テストの完了判定ではない）:
+
+| 承認済み要件 | 主な設計対応 |
+| --- | --- |
+| UX-R001〜004、UX-R009 | EventRuntime、GimmickExecution、TargetExecution、TargetConnection、要求別結果、導出表示 |
+| UX-R005〜006、UX-R010 | InputPayload、条件判定、操作可否の導出、UI固有状態とコアの分離 |
+| UX-R007〜008、UX-R013、UX-R017〜019 | SyncGroupDefinition、SyncPointDefinition、LinkDefinition/LinkRun、対象別状態、条件 |
+| UX-R011〜012、UX-R016 | schedule、next、要求起点・固定対象、SyncWork、要求別期限・終端 |
+| UX-R014〜015、UX-R020 | Command、CommandTargetResult、実行状態と確認結果、競合条件 |
+| UX-R021〜023 | 初期定義、SimulationConfig、ScenarioDefinition、共通InputPayload、PendingEvent |
+| UX-R024〜027 | 模擬時刻、入力順序、ID発行状態、リセット、入力履歴と状態導出 |
+
+レビュー結論：9.71〜9.75及び既存確定事項との論理データ構造上の矛盾は認められない。UX-R001〜027全件に表現先を割り当てた。設計レビューであり、実行検証やテスト合格を意味しない。GSYNC-001〜434の検証候補及びUX-R001〜027の要件本文は変更しない。
+
+### 9.76.7. 後続設計への引継ぎ
+
+- 模擬イベント処理、状態更新条件、初回事前同期・参加時同期の起点、適合同期点の判定、優先順位、同時刻入力順序、期限境界、時間制御、遅延・無応答の扱いを後続のUX-02-03模擬動作設計で具体化する。
+- 混在状態の完全な判定、集計単位、操作不可理由・表示位置、画面設計、シナリオ・履歴保存/再生形式、バージョン不一致及び格納位置は後続のUX-02設計で確定する。
+- 本番未確定の対象ゼロ件、実通信の識別子・期限・ACK契約、世代・同期点詳細、Work共有判定、コマンドの内部識別子、状態提供方式、負荷配分は、本設計案で確定しない。検証に必要な具体値・扱いは模擬環境の仮定として明示する。
+- UX-02-02の統合設計は承認待ち。承認後に工程を完了扱いとし、UX-02-03へ進む。正式テストケース作成（UX-03）、実装（UX-04）及び実行検証は未着手。単体テストカバレッジ100%の要求を維持する。
+
 ## 10. 他リポジトリとの調整
 - SansaSphere: コンテンツ権利・アセット取得権限・利益配分・利用状況。
 - SansaVRM: ギミック表現とアセット依存関係の記述形式。
